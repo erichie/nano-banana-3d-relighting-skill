@@ -39,11 +39,12 @@ skills/nano-banana-3d-relighting/
 ├── SKILL.md                             # End-to-end procedure & quality gates
 ├── references/
 │   ├── prompts.md                       # 35mm photography & Nano Banana 3 map extraction prompts
+│   ├── performance.md                   # Real-device 120Hz mobile performance, caching & thermal guide
 │   ├── skia-shaders.md                  # React Native Skia SkSL shaders (scenes + interactive rooms)
 │   ├── webgl-shaders.md                 # WebGL GLSL shaders (matching soft shadows & outlines)
 │   └── ui-depth-design.md               # Smoked-glass UI, depth-sandwiching, pin clamping & tuning
 └── scripts/
-    └── process_perception_maps.py       # Upscale albedos, quantize lossless ID maps & export TS hit grids
+    └── process_perception_maps.py       # Right-size mobile/web textures, quantize ID maps & export TS hit grids
 ```
 
 ## License

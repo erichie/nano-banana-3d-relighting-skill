@@ -40,24 +40,28 @@ Run [scripts/process_perception_maps.py](./scripts/process_perception_maps.py) t
 - Quantize the flat-color segmentation map into a **lossless 8-bit ID map PNG** (`R = id * 28`, where `0 = background`, `1..8 = objects`), removing isolated noise speckles via morphological filtering
 - Compute normalized centroids (`cx, cy`), bounding boxes (`bbox`), and a compact `48×84` (portrait) or `84×48` (landscape) hit-test grid as TypeScript data
 
-### 4. Wire the Soft-Shadow & Touch-Light Shaders
+### 4. Wire the Soft-Shadow & Touch-Light Shaders (120Hz Mobile-Ready)
 Implement the matching shader pair:
 - **React Native (`@shopify/react-native-skia` SkSL):** [references/skia-shaders.md](./references/skia-shaders.md)
 - **Web (WebGL GLSL):** [references/webgl-shaders.md](./references/webgl-shaders.md)
+- **Real-Device Performance & Thermal Rules (MUST READ for iOS/Android):** [references/performance.md](./references/performance.md)
 
-Critical shader rules (learned the hard way — never skip):
-1. **Jittered 20-step soft shadows:** Always jitter raymarch steps with interleaved gradient noise (`fract(52.9829189 * fract(dot(pos, vec2(0.06711056, 0.00583715))))`), apply a distance-softened penumbra (`1.0 - smoothstep(0.18, 0.85, t)`), and cap max occlusion around `44–46%`. Unjittered ray-marching causes ugly stepped leaf-shadow banding.
-2. **Balanced filmic exposure:** Keep ambient low (`0.18–0.26`), use tight localized quadratic light falloff (`1.0 / (1.0 + d * d * 10.5)`), and roll highlights softly (`clamp(color / (color + vec3(0.56)) * 1.32, 0.0, 1.0)`) so plaster walls and lamps never clip to white.
-3. **Nearest-neighbor ID map sampling:** Always bind the segmentation ID map with `FilterMode.Nearest` + `MipmapMode.None` (Skia) or `gl.NEAREST` (WebGL). Bilinear filtering invents fake intermediate IDs along object edges.
-4. **Post-tonemap razor-thin outline + subtle glow:** Draw the outer silhouette contour (`r ≈ 1.05pt`, `clamp(maxN - act, 0.0, 1.0)`) and soft two-ring outer glow **after** filmic tone mapping so the outline matches your CTA button hex exactly (e.g. `#F6C386`) instead of washing out to chunky cream.
-5. **Root-level touch steering without blocking taps:** Use React Native `onTouchStart`/`onTouchMove`/`onTouchEnd` responders on the root container (avoid `GestureDetector` if standalone Jest tests run without `GestureHandlerRootView`), driving Reanimated shared values (`externalTouchX/Y/Touching`) into a subtle Gaussian touch highlight pool.
+Critical shader & runtime rules (learned on real physical iPhones — never skip):
+1. **At most ONE mounted `<Canvas>` per navigation stack:** Expo Router `<Stack>` keeps previous screens mounted underneath. Gate `<Canvas>` with a safe `useSafeIsFocused()` hook (built on `expo-router`'s `useNavigation`) so blurred screens unmount their Metal Canvas immediately.
+2. **Event-driven GPU rendering (0% idle GPU):** Never run an infinite `withRepeat` loop on mobile. Paint 1 static frame on mount, animate only while dragging or tapping options/objects, and settle back to 0% GPU so phones never heat up.
+3. **Zero `BlurView` over live Metal canvases:** Never stack `expo-blur` `<BlurView>` cards/pills over an animating Skia `<Canvas>` (forces 700–1,300 iOS Gaussian backdrop passes/sec). Use translucent dark smoked-glass `View`s (`rgba(18, 15, 13, 0.80)` + warm hairline border) instead.
+4. **Right-size textures & cache `SkImage`s:** Use `1080×1920` albedo, `540×960` normals/ID map, `360×640` L1-cached depth, and 256-color quantized RGBA foreground PNG (`~65 KB` instead of 4.7 MB). Preload into a module-level `Map<number, SkImage>` in `_layout.tsx` for 0ms transitions.
+5. **Lean 8-step jittered shadows + outline fast-path:** Use `STEPS = 8` with interleaved gradient noise and early exit (`if (occ > 0.90) break;`), fast quadratic contrast instead of per-pixel `pow()`, `FilterMode.Nearest` / `gl.NEAREST` on ID maps, and skip all outline/glow taps whenever `uOutlineStrength < 0.01 || anyActive < 0.01 || act > 0.5`.
+6. **Post-tonemap razor-thin outline + subtle glow:** Draw the 4-tap hairline (`r = 1.05`) + 4-tap soft outer glow (`g = 3.4`) **after** filmic tone mapping in your exact CTA hex (e.g. `#F6C386`).
+7. **Instant Frame-0 hero headers:** Don't put `entering={FadeInDown.springify()}` on logos above a Skia Canvas (Metal pipeline init can stall layout animations at `opacity: 0`). Render at `opacity: 1` immediately and hoist array props outside render.
 
 ### 5. Integrate Smoked-Glass UI Into the Depth
 Never slap opaque white cards or milky white veils over a relighted scene.
-- Follow [references/ui-depth-design.md](./references/ui-depth-design.md) for dark smoked-glass cards, edge-only atmospheric vignettes, foreground depth-sandwich layering, dynamic pin width clamping, and reduced-motion fallbacks.
+- Follow [references/ui-depth-design.md](./references/ui-depth-design.md) for dark smoked-glass cards (no `BlurView` over live Metal), edge-only atmospheric vignettes, foreground depth-sandwich layering, dynamic pin width clamping, and reduced-motion fallbacks.
 
 ## Verification Checklist
 - [ ] Verify normal map `+X` polarity (moving light left→right lights the *left* face of convex objects, not the right)
 - [ ] Inspect live screenshot at 100%: zero shadow banding, zero white highlight clipping, zero ghost-ID speckles on object borders
 - [ ] Verify all floating room pins stay inside viewport margins (especially widest labels or `Label · $Amount` pills)
-- [ ] Verify `Reduce Motion` gracefully freezes ambient light drift while keeping taps and readability intact
+- [ ] Verify real-device performance: 0% idle GPU (no `withRepeat`), 1 active Canvas max (`useSafeIsFocused`), zero `BlurView` over Metal Canvas, and total mobile perception assets ~800 KB
+- [ ] Verify `Reduce Motion` gracefully falls back while keeping taps and readability intact

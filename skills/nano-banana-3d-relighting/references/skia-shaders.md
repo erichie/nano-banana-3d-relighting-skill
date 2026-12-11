@@ -5,8 +5,8 @@ Requires `@shopify/react-native-skia` + `react-native-reanimated`.
 ## 1. Soft-Shadow Touch-Lit Scene Shader (`PerceptionScene`)
 
 Features:
-- 20-step interleaved-gradient-noise jittered ray-marching (eliminates stepped leaf/branch shadow banding)
-- Distance-softened penumbra + 44% max darkening cap
+- 8-step interleaved-gradient-noise jittered ray-marching + early exit (`occ > 0.90`)
+- Fast quadratic contrast (avoids per-pixel `pow()`), event-driven uniforms (0% idle GPU), gated on `useSafeIsFocused()`
 - Root-level touch steering + subtle Gaussian touch highlight pool (`uTouchGlow`)
 - Balanced filmic tone mapping (`color / (color + 0.58) * 1.34`)
 
@@ -27,7 +27,7 @@ float softRaymarchShadow(vec2 pos, vec3 surfPos, vec3 lightPos) {
     // Interleaved gradient noise breaks up discrete step banding into smooth penumbra
     float jitter = fract(52.9829189 * fract(dot(pos, vec2(0.06711056, 0.00583715))));
     float occ = 0.0;
-    const int STEPS = 20;
+    const int STEPS = 8;
     for (int i = 0; i < STEPS; i++) {
         float t = (float(i) + 0.35 + jitter * 0.65) / float(STEPS + 1);
         vec3 p = surfPos + delta * t;
@@ -37,6 +37,7 @@ float softRaymarchShadow(vec2 pos, vec3 surfPos, vec3 lightPos) {
         if (diff > 0.024) {
             float distFade = 1.0 - smoothstep(0.16, 0.86, t);
             occ = max(occ, smoothstep(0.024, 0.135, diff) * distFade);
+            if (occ > 0.90) break;
         }
     }
     return 1.0 - occ * 0.44;
@@ -46,7 +47,7 @@ half4 main(vec2 pos) {
     vec2 uv = pos / max(uResolution, vec2(1.0));
     float depth = float(uDepth.eval(pos).r);
     vec3 rawAlbedo = vec3(uAlbedo.eval(pos).rgb);
-    vec3 albedo = pow(max(rawAlbedo, vec3(0.001)), vec3(1.10));
+    vec3 albedo = rawAlbedo * mix(vec3(0.92), rawAlbedo, 0.14);
 
     vec3 nRaw = vec3(uNormals.eval(pos).rgb) * 2.0 - 1.0;
     vec3 normal = normalize(vec3(nRaw.x, nRaw.y, max(nRaw.z, 0.18)));
@@ -131,7 +132,7 @@ float softRaymarchShadow(vec2 pos, vec3 surfPos, vec3 lightPos) {
 
     float jitter = fract(52.9829189 * fract(dot(pos, vec2(0.06711056, 0.00583715))));
     float occ = 0.0;
-    const int STEPS = 20;
+    const int STEPS = 8;
     for (int i = 0; i < STEPS; i++) {
         float t = (float(i) + 0.35 + jitter * 0.65) / float(STEPS + 1);
         vec3 p = surfPos + delta * t;
@@ -141,6 +142,7 @@ float softRaymarchShadow(vec2 pos, vec3 surfPos, vec3 lightPos) {
         if (diff > 0.025) {
             float distFade = 1.0 - smoothstep(0.18, 0.85, t);
             occ = max(occ, smoothstep(0.025, 0.13, diff) * distFade);
+            if (occ > 0.90) break;
         }
     }
     return 1.0 - occ * 0.46;
@@ -149,11 +151,12 @@ float softRaymarchShadow(vec2 pos, vec3 surfPos, vec3 lightPos) {
 half4 main(vec2 pos) {
     vec2 uv = pos / max(uResolution, vec2(1.0));
     float depth = float(uDepth.eval(pos).r);
-    float idC = readId(pos);
-    float act = objActive(idC);
+    float anyActive = uMaskA.x + uMaskA.y + uMaskA.z + uMaskA.w
+                    + uMaskB.x + uMaskB.y + uMaskB.z + uMaskB.w;
+    float act = anyActive > 0.01 ? objActive(readId(pos)) : 0.0;
 
     vec3 rawAlbedo = vec3(uAlbedo.eval(pos).rgb);
-    vec3 albedo = pow(max(rawAlbedo, vec3(0.001)), vec3(1.12));
+    vec3 albedo = rawAlbedo * mix(vec3(0.91), rawAlbedo, 0.15);
 
     vec3 nRaw = vec3(uNormals.eval(pos).rgb) * 2.0 - 1.0;
     vec3 normal = normalize(vec3(nRaw.x, nRaw.y, max(nRaw.z, 0.16)));
@@ -192,42 +195,31 @@ half4 main(vec2 pos) {
     float vig = clamp(1.0 - dot(vigUv, vigUv) * 0.55, 0.38, 1.0);
     vec3 roomColor = (ambient + lit1 + lit2 + albedo * lightCol1 * touchPool * 0.28) * vig;
 
-    // Razor-thin outer hairline + whisper-soft outer glow
-    float r = 1.05;
-    float maxN = max(
-        max(max(objActive(readId(pos + vec2(r, 0.0))), objActive(readId(pos + vec2(-r, 0.0)))),
-            max(objActive(readId(pos + vec2(0.0, r))), objActive(readId(pos + vec2(0.0, -r))))),
-        max(max(objActive(readId(pos + vec2(r * 0.72, r * 0.72))), objActive(readId(pos + vec2(-r * 0.72, r * 0.72)))),
-            max(objActive(readId(pos + vec2(r * 0.72, -r * 0.72))), objActive(readId(pos + vec2(-r * 0.72, -r * 0.72)))))
-    );
-    float outerLine = clamp(maxN - act, 0.0, 1.0);
-
-    float g1 = 2.8;
-    float h1 = (
-        objActive(readId(pos + vec2(g1, 0.0))) + objActive(readId(pos + vec2(-g1, 0.0))) +
-        objActive(readId(pos + vec2(0.0, g1))) + objActive(readId(pos + vec2(0.0, -g1))) +
-        objActive(readId(pos + vec2(g1 * 0.71, g1 * 0.71))) + objActive(readId(pos + vec2(-g1 * 0.71, g1 * 0.71))) +
-        objActive(readId(pos + vec2(g1 * 0.71, -g1 * 0.71))) + objActive(readId(pos + vec2(-g1 * 0.71, -g1 * 0.71)))
-    ) * 0.125;
-
-    float g2 = 5.4;
-    float h2 = (
-        objActive(readId(pos + vec2(g2, 0.0))) + objActive(readId(pos + vec2(-g2, 0.0))) +
-        objActive(readId(pos + vec2(0.0, g2))) + objActive(readId(pos + vec2(0.0, -g2))) +
-        objActive(readId(pos + vec2(g2 * 0.71, g2 * 0.71))) + objActive(readId(pos + vec2(-g2 * 0.71, g2 * 0.71))) +
-        objActive(readId(pos + vec2(g2 * 0.71, -g2 * 0.71))) + objActive(readId(pos + vec2(-g2 * 0.71, -g2 * 0.71)))
-    ) * 0.125;
-    float softGlow = clamp((h1 * 0.65 + h2 * 0.35) * (1.0 - act), 0.0, 1.0);
-
     vec3 selectedLit = albedo * vec3(1.05, 0.99, 0.92) * (0.68 + 0.42 * wrap1)
                      + vec3(1.0, 0.90, 0.74) * spec1 * 0.26;
     vec3 color = mix(roomColor, max(roomColor, selectedLit), act * 0.88);
     color = clamp(color / (color + vec3(0.56)) * 1.32, 0.0, 1.0);
 
-    // Exact CTA button hex (#F6C386) applied post-tonemap
-    vec3 accentColor = vec3(0.965, 0.765, 0.525);
-    color = mix(color, accentColor, softGlow * 0.22 * uOutlineStrength);
-    color = mix(color, accentColor, outerLine * 0.82 * uOutlineStrength);
+    // Fast-path: 0 outline taps when off, nothing active, or inside an active object
+    if (uOutlineStrength > 0.01 && anyActive > 0.01 && act < 0.5) {
+        float r = 1.05;
+        float maxN = max(
+            max(objActive(readId(pos + vec2(r, 0.0))), objActive(readId(pos + vec2(-r, 0.0)))),
+            max(objActive(readId(pos + vec2(0.0, r))), objActive(readId(pos + vec2(0.0, -r))))
+        );
+        float outerLine = clamp(maxN - act, 0.0, 1.0);
+
+        float g = 3.4;
+        float softGlow = (
+            objActive(readId(pos + vec2(g, g))) + objActive(readId(pos + vec2(-g, g))) +
+            objActive(readId(pos + vec2(g, -g))) + objActive(readId(pos + vec2(-g, -g)))
+        ) * 0.25;
+
+        // Exact CTA button hex (#F6C386) applied post-tonemap
+        vec3 accentColor = vec3(0.965, 0.765, 0.525);
+        color = mix(color, accentColor, softGlow * 0.22 * uOutlineStrength);
+        color = mix(color, accentColor, outerLine * 0.84 * uOutlineStrength);
+    }
     return half4(clamp(color, 0.0, 1.0), 1.0);
 }
 ```

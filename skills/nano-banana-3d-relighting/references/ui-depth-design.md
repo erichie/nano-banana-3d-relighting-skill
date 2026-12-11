@@ -7,7 +7,7 @@ A relighted 3D photograph only feels authentic when the UI **lives inside the li
 | Role | Token | Notes |
 | --- | --- | --- |
 | Backdrop base | `#0E0B12` | Shown during initial decode |
-| Smoked-glass fill | `rgba(18, 15, 13, 0.62–0.74)` | Pair with `BlurView tint="dark" intensity={40–56}` (RN) or `backdrop-blur-xl` (Web) |
+| Smoked-glass fill | `rgba(18, 15, 13, 0.78–0.86)` | Use a plain translucent `View` on React Native (avoid `expo-blur` `BlurView` over live Metal canvases!); `backdrop-blur-xl` is fine on Web |
 | Glass hairline border | `rgba(255, 245, 232, 0.15)` | Warm ivory tint, never cool `#FFFFFF` |
 | Active glass border | `rgba(246, 195, 134, 0.55)` | Warm amber highlight |
 | Primary text | `#FAF6F0` | Warm ivory, subtle drop shadow over bare photo |
