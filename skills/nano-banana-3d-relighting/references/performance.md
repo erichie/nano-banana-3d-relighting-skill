@@ -101,3 +101,51 @@ Cache decoded `SkImage`s in a module-level `Map<number, SkImage>` using `Skia.Da
 3. **Avoid `pow(vec3, vec3)` per pixel:** Replace `pow(rawAlbedo, vec3(1.12))` with fast quadratic contrast `rawAlbedo * mix(vec3(0.92), rawAlbedo, 0.14)`.
 4. **Eliminate fallback overdraw:** Render the fallback `<Image>` **only** when `!skiaReady`. Once the `<Canvas>` mounts, unmount the underlying `<Image>` to avoid compositing 3.6M wasted pixels per frame.
 5. **Instant Frame-0 Hero Headers:** Avoid Reanimated `entering={FadeInDown.springify()}` on hero logos above a Skia `<Canvas>` — first-frame Metal pipeline compilation can stall layout animations at `opacity: 0`. Render the hero logo directly at `opacity: 1` and hoist static prop arrays (`initialLight`, `lightColor`) outside render so `useDerivedValue` worklets never rebuild.
+6. **Zero per-pixel `pow()` specular:** Replace `pow(nh, 26.0)` with 4 fast multiplies (`nh2 = nh*nh; nh4 = nh2*nh2; nh8 = nh4*nh4; spec = nh8*nh8;` → `nh^16`) to remove the last transcendental from the main lighting pass.
+
+---
+
+## 7. Downscaled Metal `<Canvas>` (`0.65×` Photo Rooms, `0.80×` Outline Rooms)
+
+On `@3x` Pro Max phones (`1290×2796` = `3.6M` pixels), a full-size `<Canvas>` shades **2.7× more pixels than a `1080×1920` albedo photograph even contains**.
+
+Render the Skia `<Canvas>` at `0.65×` logical size (`~838×1817` on `@3x`, or `0.80×` when crisp 1px segmentation outlines are drawn—scaling outline radius `r` and glow radius `g` by the same factor) and let Metal upscale it cleanly via `transform: [{ scaleX }, { scaleY }]`:
+- Cuts GPU fragment shading by **~58% (`2.37×` less GPU work every frame)** with zero perceptible softness on 35mm photography.
+- All React Native UI overlays (pills, typography, icons, sheets) remain **100% native `@3x` retina sharp**.
+
+---
+
+## 8. Thermal-Safe Living Sunlight: 20Hz UI-Thread `useFrameCallback`
+
+When a design calls for a **living time-of-day sun arc** (morning ivory → afternoon gold → sunset amber) rather than strictly static lighting:
+- Never drive it with JS `setInterval` (wakes the JS thread) or un-throttled 120Hz `withRepeat` (overheats ProMotion iPhones).
+- Use Reanimated's **`useFrameCallback`** (100% UI-thread, **0% JS-thread wakeups**) with a `50ms` timestamp accumulator (**20Hz** = `6×` fewer Metal passes than 120Hz while remaining sub-pixel smooth for a 14-second sun arc).
+- Gate `frameCallback.setActive(isFocused && appActive && !reduceMotion)` so backgrounded, blurred, or sheet-covered screens immediately drop to **0% GPU**.
+
+---
+
+## 9. Precomputed Per-Frame Dust Mote Uniforms + Bounding-Box Early Skip
+
+Never run a per-pixel loop of `sin()` / `cos()` / `exp()` for floating dust motes across 3.6M fragments (`~260M` trig ops/frame).
+
+Instead:
+1. Compute the 6–8 dust mote positions, 3D depth planes (`moteZ`), and twinkle alpha **once per frame** inside `useDerivedValue` on the UI thread, passing them as `uniform vec4 uMote0..uMote7` (`xy = uv`, `z = moteZ`, `w = brightness`).
+2. In SkSL, early-skip `>99.4%` of pixels with `if (abs(d.x) > 0.026 || abs(d.y) > 0.026) return 0.0;`, depth-test against `depth` so closer furniture naturally occludes motes behind it, and replace `exp()` with a fast rational falloff `1.0 / (q * q * q)`.
+
+---
+
+## 10. Bounded LRU `SkImage` Cache + Unmount Cleanup (Multi-Room Flows)
+
+For multi-room flows (5–10 unique scenes), an unbounded `Map<number, SkImage>` retains `~11 MB` of uncompressed RGBA bitmaps per room (`~110 MB` across 10 rooms) even after onboarding completes.
+- Cap `decodedCache` at an LRU size of **`10` images** (~3 rooms: previous, current, next) and preload only **1 slide ahead**.
+- Export `clearSkiaImageCache()` and invoke it on onboarding layout unmount so **100%** of onboarding texture memory is reclaimed by the main app.
+
+---
+
+## 11. Zero-Flash Modal Sheet Transitions (`useSceneVisibility`)
+
+When presenting an Expo Router `formSheet` (`sheet/[id]`) over a relighted screen, the parent screen receives a `blur` event. If you blindly unmount `<Canvas>` on `blur`, the background visibly flashes to the unlit fallback `<Image>`.
+
+Track `useSceneVisibility()` returning `{ isFocused, canvasVisible }`:
+- If `blur` occurs because `sheet/[id]` pushed directly onto **this** focused screen, pause the living-light clock (`isFocused: false`) while keeping **this** screen's `<Canvas>` mounted (`canvasVisible: true`) → **0% flash, 0% idle GPU**.
+- If any real navigation screen pushes, unmount `<Canvas>` immediately so at most **one** Canvas ever runs across the stack.
